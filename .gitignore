@@ -1,0 +1,21 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+env/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local databases and generated files
+*.sqlite
+*.sqlite3
+*.db
+instance/*
+!instance/.gitkeep
+/outputs/
+/work/

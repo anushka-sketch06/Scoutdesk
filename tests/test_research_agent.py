@@ -5,6 +5,7 @@ import pytest
 from agent import research_agent as agent
 from services.crustdata_client import CrustdataClientError
 from services.llm_client import GeminiClientError
+from services.olostep_client import OlostepClientError
 
 
 def plan_json(*, market=False):
@@ -15,8 +16,8 @@ def plan_json(*, market=False):
     })
 
 
-def analysis_json():
-    return json.dumps({
+def analysis_json(*, web_refs=None):
+    payload = {
         "overview": {
             "summary": "The returned profile describes Example Co as a developer platform.",
             "evidence_ids": ["E2", "E4"],
@@ -38,7 +39,14 @@ def analysis_json():
         ],
         "risks": [],
         "recommendations": [],
-    })
+        "web_research": [],
+    }
+    if web_refs is not None:
+        payload["web_research"] = [{
+            "summary": "The source describes the company's announced product update.",
+            "evidence_ids": web_refs,
+        }]
+    return json.dumps(payload)
 
 
 def install_successful_services(monkeypatch, *, market=False):
@@ -87,6 +95,9 @@ def install_successful_services(monkeypatch, *, market=False):
         "next_cursor": None,
         "total_count": None,
     })
+    # Existing tests remain fully mocked and never call Olostep or spend credits.
+    monkeypatch.setattr(agent, "search_web", lambda query, limit=8: [])
+    monkeypatch.setattr(agent, "scrape_markdown", lambda url: pytest.fail("No scrape expected"))
     return prompt_calls
 
 
@@ -216,6 +227,7 @@ def test_report_has_predictable_sections_and_only_valid_evidence_refs(monkeypatc
         "overview", "products_and_services", "industry_and_market_positioning",
         "strengths", "opportunities", "risks", "recommendations",
         "important_facts", "evidence", "missing_information", "limitations",
+        "web_research",
     }
 
     assert expected.issubset(report)
@@ -224,6 +236,119 @@ def test_report_has_predictable_sections_and_only_valid_evidence_refs(monkeypatc
         for item in report[section]:
             assert item["evidence_ids"]
             assert set(item["evidence_ids"]).issubset(evidence_ids)
+
+
+def test_web_research_is_bounded_cited_and_separate_from_crustdata_facts(monkeypatch):
+    prompts = install_successful_services(monkeypatch)
+    search_calls = []
+    scrape_calls = []
+    links = [
+        {"url": f"https://source{i}.example/article", "title": f"Source {i}", "description": "Company update"}
+        for i in range(1, 5)
+    ]
+    monkeypatch.setattr(agent, "search_web", lambda query, limit=8: (search_calls.append((query, limit)) or links))
+    monkeypatch.setattr(agent, "scrape_markdown", lambda url: (scrape_calls.append(url) or f"Article content from {url}"))
+    calls = 0
+    analysis_prompts = []
+
+    def gemini(prompt):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return plan_json()
+        analysis_prompts.append(prompt)
+        return analysis_json(web_refs=["W1"])
+
+    monkeypatch.setattr(agent, "generate_text", gemini)
+
+    result = agent.run_research("example.org", "Assess recent company updates")
+    report = result["report"]
+
+    assert len(search_calls) == 1 and search_calls[0][1] == 8
+    assert len(scrape_calls) == 3
+    assert len(report["web_research"]) == 3
+    assert report["web_research"][0]["evidence_id"] == "W1"
+    assert report["web_research"][0]["evidence_summary"].startswith("The source describes")
+    assert report["web_research"][0]["summary_evidence_ids"] == ["W1"]
+    assert report["important_facts"]
+    assert all(fact["evidence_id"].startswith("E") for fact in report["important_facts"])
+    assert '"id": "W1"' in analysis_prompts[-1]
+    all_ids = {item["id"] for item in report["evidence"]} | {
+        source["evidence_id"] for source in report["web_research"]
+    }
+    for section in ("products_and_services", "industry_and_market_positioning", "strengths", "opportunities", "risks", "recommendations"):
+        for item in report[section]:
+            assert set(item["evidence_ids"]).issubset(all_ids)
+
+
+def test_invalid_web_summary_reference_keeps_source_without_verified_summary(monkeypatch):
+    install_successful_services(monkeypatch)
+    monkeypatch.setattr(agent, "search_web", lambda *_args, **_kwargs: [
+        {"url": "https://source.example/article", "title": "Company update", "description": "Update"}
+    ])
+    monkeypatch.setattr(agent, "scrape_markdown", lambda *_args: "Article content")
+    calls = 0
+
+    def gemini(_prompt):
+        nonlocal calls
+        calls += 1
+        return plan_json() if calls == 1 else analysis_json(web_refs=["W404"])
+
+    monkeypatch.setattr(agent, "generate_text", gemini)
+
+    report = agent.run_research("Example")["report"]
+
+    assert len(report["web_research"]) == 1
+    source = report["web_research"][0]
+    assert source["url"] == "https://source.example/article"
+    assert source["title"] == "Company update"
+    assert source["summary_evidence_ids"] == []
+    assert source["evidence_summary"].startswith("No page summary was returned")
+    assert any("did not return a summary with a valid source reference" in item for item in report["limitations"])
+
+
+def test_olostep_search_failure_falls_back_to_crustdata_and_gemini(monkeypatch):
+    prompts = install_successful_services(monkeypatch)
+    monkeypatch.setattr(agent, "search_web", lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        OlostepClientError("Olostep unavailable", code="network_error")
+    ))
+
+    result = agent.run_research("Example")
+
+    assert result["status"] == "complete"
+    assert result["report"]["web_research"] == []
+    assert any("Olostep web search was unavailable" in item for item in result["report"]["limitations"])
+    assert len(prompts) == 2
+    assert "Crustdata evidence" in prompts[-1]
+
+
+def test_unexpected_olostep_error_is_sanitized_and_falls_back(monkeypatch):
+    install_successful_services(monkeypatch)
+    monkeypatch.setattr(agent, "search_web", lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        RuntimeError("sensitive provider metadata")
+    ))
+
+    result = agent.run_research("Example")
+
+    assert result["status"] == "complete"
+    assert result["report"]["web_research"] == []
+    assert all("sensitive provider metadata" not in item for item in result["report"]["limitations"])
+
+
+def test_olostep_scrape_failures_do_not_stop_report(monkeypatch):
+    install_successful_services(monkeypatch)
+    monkeypatch.setattr(agent, "search_web", lambda *_args, **_kwargs: [
+        {"url": "https://source.example/article", "title": "Company update", "description": "Update"}
+    ])
+    monkeypatch.setattr(agent, "scrape_markdown", lambda *_args: (_ for _ in ()).throw(
+        OlostepClientError("Olostep scrape unavailable", code="timeout")
+    ))
+
+    result = agent.run_research("Example")
+
+    assert result["status"] == "complete"
+    assert result["report"]["web_research"] == []
+    assert any("selected Olostep page could not be extracted" in item for item in result["report"]["limitations"])
 
 
 def test_unavailable_gemini_analysis_becomes_safe_error(monkeypatch):

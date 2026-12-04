@@ -1,14 +1,14 @@
 # ScoutDesk — Company Intelligence Agent
 
-ScoutDesk is a Flask MVP for researching one company per request. It uses Gemini to create a bounded research plan and analyze retrieved evidence, and Crustdata to identify and enrich the company. The homepage submits to the Flask backend and displays an evidence-linked report.
+ScoutDesk is a Flask MVP for researching one company per request. It uses Gemini to create a bounded research plan and analyze retrieved evidence, Crustdata to identify and enrich the company, and Olostep to search and extract public web pages. The homepage submits to the Flask backend and displays a multi-source, evidence-linked report.
 
-The application does not run autonomous tool loops. A request uses at most two Gemini calls (plan and analysis), one Crustdata identification, one enrichment, and one optional company search when the plan asks for market context. People research and database-backed history are not included in this MVP.
+The application does not run autonomous tool loops. A request uses at most two Gemini calls (plan and analysis), one Crustdata identification, one enrichment, one optional Crustdata company search when the plan asks for market context, one Olostep web search, and three Olostep page scrapes. People research and database-backed history are not included in this MVP.
 
 ## Requirements and setup (Windows PowerShell)
 
 - Python 3.10 or newer
 - pip
-- Gemini and Crustdata API keys for live research
+- Gemini, Crustdata, and Olostep API keys for full live research. Olostep is optional; without it, the report falls back to Crustdata and Gemini.
 
 From the existing project root:
 
@@ -20,7 +20,7 @@ python -m pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-If `.env` already exists, the copy command leaves it untouched. Ensure the root `.env` has `GEMINI_API_KEY` and `CRUSTDATA_API_KEY`. Do not paste real keys into code or commit `.env`; `.gitignore` excludes it. `.env.example` contains placeholder values only. The Gemini and Crustdata clients load settings from the project root using `python-dotenv`.
+If `.env` already exists, the copy command leaves it untouched. Ensure the root `.env` has `GEMINI_API_KEY`, `CRUSTDATA_API_KEY`, and (optionally) `OLOSTEP_API_KEY`. Do not paste real keys into code or commit `.env`; `.gitignore` excludes it. `.env.example` contains placeholder values only. Provider clients load keys from the project root using `python-dotenv`.
 
 If PowerShell blocks activation, use `.\.venv\Scripts\python.exe` instead of `python` in the commands below.
 
@@ -51,10 +51,11 @@ Live research makes provider calls and may consume Gemini usage and Crustdata cr
 2. Gemini creates a small structured plan. The model cannot call arbitrary tools.
 3. ScoutDesk calls Crustdata Identify. If it returns multiple company matches, the workflow stops and asks for a more specific domain instead of choosing one silently.
 4. For one match, ScoutDesk enriches the returned Crustdata company ID. If the plan asks for market context, it makes at most one additional ranked company search; search matches are labeled as context and are not asserted to be competitors.
-5. ScoutDesk extracts a bounded set of values from only the requested Crustdata sections and sends those evidence records to Gemini for analysis.
-6. The report includes direct field values as important facts. AI-generated overview and analysis items must cite evidence IDs returned with the report. Opportunities and recommendations are labeled as hypotheses or analysis that require validation. Missing requested sections and limitations are shown separately.
+5. ScoutDesk makes one Olostep web search, then scrapes Markdown from at most three distinct public result domains. Search or scrape errors are recorded as limitations and do not stop the Crustdata-based report.
+6. ScoutDesk extracts a bounded set of values from only the requested Crustdata sections and sends them alongside bounded Olostep page excerpts to Gemini. The prompt labels structured Crustdata data separately from scraped web text and treats web text as untrusted source material.
+7. The report includes direct Crustdata field values as important facts, plus a separate Web Research section with source title, URL, Gemini summary, Olostep attribution, and evidence ID. Analysis may reference either evidence set. Opportunities remain hypotheses and missing information and limitations are reported explicitly.
 
-Crustdata values are cited by provider and field path. When the returned record includes a URL (for example, a news article URL), it is included as a source link. The client does not invent citations for fields that have no source URL.
+Crustdata values are cited by provider and field path. Web Research links to the public URLs returned by Olostep Search and uses Markdown content from Olostep Scrapes. Gemini-generated summaries and analysis are interpretations; valid evidence IDs do not prove semantic entailment. Verify claims in the original source pages.
 
 ## Run tests (mocked; no API calls or credits)
 
@@ -62,7 +63,7 @@ Crustdata values are cited by provider and field path. When the returned record 
 python -m pytest -q
 ```
 
-The tests mock Gemini output and Crustdata HTTP responses. They cover input validation, successful workflow, ambiguous matches, enrichment and key failures, rate limits, evidence structure, and the Flask route. They do not use real API keys or contact either provider.
+The tests mock Gemini output and Crustdata and Olostep HTTP responses. They cover input validation, successful workflows, ambiguous matches, provider errors, missing keys, timeouts, fallback behavior, evidence structure, and the Flask route. They do not use real API keys, contact providers, or consume credits.
 
 ## Optional live connectivity scripts
 

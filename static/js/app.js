@@ -138,6 +138,39 @@ function renderFacts(facts) {
   target.append(list);
 }
 
+function renderWebResearch(sources) {
+  const target = document.getElementById("web-research-content");
+  target.replaceChildren();
+  if (!Array.isArray(sources) || sources.length === 0) {
+    target.append(element("p", "empty-note", "No web sources were available. Review limitations for details."));
+    return;
+  }
+  sources.forEach((source) => {
+    const card = element("article", "web-source-card");
+    card.id = `evidence-${source.evidence_id}`;
+    const title = element("a", "web-source-title", source.title || source.url);
+    if (/^https?:\/\//i.test(source.url || "")) {
+      title.href = source.url;
+      title.target = "_blank";
+      title.rel = "noopener noreferrer";
+      const url = element("a", "web-source-url", source.url);
+      url.href = source.url;
+      url.target = "_blank";
+      url.rel = "noopener noreferrer";
+      card.append(title, url);
+    } else {
+      card.append(title);
+    }
+    card.append(element("span", "web-source-id", source.evidence_id));
+    card.append(element("p", "web-source-summary", source.evidence_summary || "No source summary was returned."));
+    card.append(element("span", "web-source-attribution", source.source_attribution || "Olostep web extraction"));
+    if (!source.summary_evidence_ids?.includes(source.evidence_id)) {
+      card.append(element("span", "web-summary-note", "Summary reference unavailable; verify details at source."));
+    }
+    target.append(card);
+  });
+}
+
 function renderEvidence(evidence) {
   const target = document.getElementById("evidence-content");
   target.replaceChildren();
@@ -200,6 +233,7 @@ function renderResult(result) {
   document.getElementById("interpretation-note").textContent = report.interpretation_note || "AI-generated interpretations require validation.";
   renderOverview(report);
   renderFacts(report.important_facts);
+  renderWebResearch(report.web_research);
   renderAnalysisList("products-content", report.products_and_services);
   renderAnalysisList("positioning-content", report.industry_and_market_positioning);
   renderAnalysisList("strengths-content", report.strengths);
@@ -226,6 +260,13 @@ function reportAsMarkdown(result) {
     ``,
     `## Important facts`,
     ...report.important_facts.map((fact) => `- **${fact.field_path}**: ${fact.value} [${fact.evidence_id}]`),
+    ``,
+    `## Web research`,
+    ...(report.web_research || []).flatMap((source) => [
+      `- **${source.title}** — ${source.url}`,
+      `  - ${source.evidence_summary}`,
+      `  - Attribution: ${source.source_attribution} [${source.evidence_id}]`,
+    ]),
   ];
   const sections = [
     ["Products and services", report.products_and_services, "statement"],
